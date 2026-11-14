@@ -1,4 +1,28 @@
 {
     "java.compile.nullAnalysis.mode": "automatic",
-    "java.jdt.ls.vmargs": "-XX:+UseParallelGC -XX:GCTimeRatio=4 -XX:AdaptiveSizePolicyWeight=90 -Dsun.zip.disableMemoryMapping=true -Xmx4G -Xms100m -Xlog:disable"
+    "java.jdt.ls.vmargs": "-XX:+UseParallelGC -XX:GCTimeRatio=4 -XX:AdaptiveSizePolicyWeight=90 -Dsun.zip.disableMemoryMapping=true -Xmx4G -Xms100m -Xlog:disable",
+    "antigravity-token-monitor.sessionRoot": "C:\\Users\\habar\\.gemini\\antigravity",
+    "antigravity-token-monitor.useRpcExport": false,
+    "workbench.editorAssociations": {
+        "*.md": "vscode.markdown.preview.editor",
+        "*.markdown": "vscode.markdown.preview.editor"
+    },
+    "vscode-office.openOutline": false,
+    "java.import.exclusions": [
+        "**/node_modules/**",
+        "**/.expo/**",
+        "**/android/build/**",
+        "**/bin/**",
+        "**/ios/**",
+        "**/dist/**"
+    ],
+    "java.project.importHint": "none",
+    "gradle.autoDetect": "off",
+    "gradle.nestedProjects": false,
+    "files.watcherExclude": {
+        "**/node_modules/**": true,
+        "**/.expo/**": true,
+        "**/android/build/**": true,
+        "**/dist/**": true
+    }
 }
