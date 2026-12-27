@@ -11,11 +11,12 @@ import requests
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
+from src.paths import get_default_client_secret_path, get_token_path
+
 logger = logging.getLogger(__name__)
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-TOKEN_PATH = PROJECT_DIR / "token.json"
-DEFAULT_CLIENT_SECRET_PATH = PROJECT_DIR / "client_secret.json"
+TOKEN_PATH = get_token_path()
+DEFAULT_CLIENT_SECRET_PATH = get_default_client_secret_path()
 
 OAUTH_SCOPES: list[str] = [
     "https://www.googleapis.com/auth/cloud-platform",

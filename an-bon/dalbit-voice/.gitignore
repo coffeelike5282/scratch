@@ -14,3 +14,8 @@ history.json
 *.wav
 .env
 .env.*
+
+# 배포 빌드 산출물
+build/
+dist/
+assets/*.ico

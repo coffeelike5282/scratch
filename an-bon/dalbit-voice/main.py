@@ -8,11 +8,13 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from src.paths import get_log_path
+
 PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-LOG_PATH = PROJECT_DIR / "dalbit_voice.log"
+LOG_PATH = get_log_path()
 MUTEX_NAME = r"Local\DalbitVoiceSingleInstance"
 ERROR_ALREADY_EXISTS = 183
 

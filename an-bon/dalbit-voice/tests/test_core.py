@@ -380,5 +380,214 @@ class TestHotkey(unittest.TestCase):
         self.assertEqual(events, ["start", "stop"])
 
 
+class TestCrypto(unittest.TestCase):
+    def test_protect_unprotect_roundtrip_and_mask(self) -> None:
+        from src.crypto import mask_secret, protect_secret, unprotect_secret
+
+        raw = "AIzaSyTestSecretKey1234567890ABCDEFG"
+        protected = protect_secret(raw)
+        self.assertTrue(protected.startswith("dpapi:") or protected.startswith("plain:"))
+        self.assertNotIn(raw, protected if protected.startswith("dpapi:") else "")
+        self.assertEqual(unprotect_secret(protected), raw)
+        self.assertEqual(protect_secret(""), "")
+        self.assertEqual(unprotect_secret(""), "")
+        self.assertEqual(mask_secret(raw), "AIzaSy...DEFG")
+        self.assertEqual(mask_secret("short"), "****")
+
+
+class TestQuota(unittest.TestCase):
+    def test_day_key_estimate_and_summary(self) -> None:
+        from datetime import datetime, timezone
+
+        from src.quota import (
+            estimate_remaining_minutes,
+            format_free_quota_summary,
+            get_quota_day_key,
+        )
+
+        # UTC 2026-12-27 07:00 == PST 2026-12-26 23:00
+        key = get_quota_day_key(datetime(2026, 12, 27, 7, 0, tzinfo=timezone.utc))
+        self.assertEqual(key, "2026-12-26")
+
+        rem = estimate_remaining_minutes(0, avg_sec_per_request=20.0, daily_limit=300)
+        self.assertAlmostEqual(rem, 100.0, places=2)
+        self.assertIn("0 / 300회", format_free_quota_summary(0, 0.0))
+        self.assertIn("10 / 300회", format_free_quota_summary(10, 200.0))
+        self.assertIn("한도 도달", format_free_quota_summary(300, 6000.0))
+
+    def test_record_usage_rollover(self) -> None:
+        from datetime import datetime, timezone
+
+        cfg = AppConfig()
+        d1 = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
+        d2 = datetime(2026, 12, 28, 20, 0, tzinfo=timezone.utc)
+        cfg.record_transcription_usage(15.0, now=d1)
+        cfg.record_transcription_usage(25.0, now=d1)
+        self.assertEqual(cfg.daily_request_count, 2)
+        self.assertAlmostEqual(cfg.daily_audio_seconds, 40.0, places=2)
+        self.assertAlmostEqual(cfg.total_audio_seconds, 40.0, places=2)
+
+        cfg.record_transcription_usage(10.0, now=d2)
+        self.assertEqual(cfg.daily_request_count, 1)
+        self.assertAlmostEqual(cfg.daily_audio_seconds, 10.0, places=2)
+        self.assertAlmostEqual(cfg.total_audio_seconds, 50.0, places=2)
+
+
+class TestConfigMigration(unittest.TestCase):
+    def test_existing_oauth_migrates_and_fresh_defaults_to_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh_dir = Path(tmp) / "fresh"
+            fresh_dir.mkdir()
+            fresh_cfg = load_config(fresh_dir / "config.json")
+            self.assertEqual(fresh_cfg.auth_mode, "api_key")
+            self.assertFalse(fresh_cfg.onboarding_completed)
+            self.assertTrue(fresh_cfg.install_id)
+
+            oauth_dir = Path(tmp) / "existing_oauth"
+            oauth_dir.mkdir()
+            (oauth_dir / "token.json").write_text("{}", encoding="utf-8")
+            (oauth_dir / "config.json").write_text(
+                json.dumps({"hotkey": "f9", "oauth_account_email": "boss@example.com"}),
+                encoding="utf-8",
+            )
+            migrated = load_config(oauth_dir / "config.json")
+            self.assertEqual(migrated.auth_mode, "oauth")
+            self.assertTrue(migrated.onboarding_completed)
+            self.assertEqual(migrated.hotkey, "f9")
+
+
+class TestProviders(unittest.TestCase):
+    def test_api_key_provider_and_format_validation(self) -> None:
+        from src.providers.api_key_provider import ApiKeyProvider, validate_api_key_format
+
+        fake_key = "AIzaSyFakeKeyForUnitTest1234567890ABCD"
+        self.assertTrue(validate_api_key_format(fake_key))
+        self.assertFalse(validate_api_key_format("sk-not-google"))
+
+        cfg = AppConfig(auth_mode="api_key")
+        cfg.set_api_key(fake_key)
+        fake_http = mock.MagicMock()
+        fake_resp = mock.MagicMock()
+        fake_resp.ok = True
+        fake_resp.json.return_value = {"output_text": "무료 API 키 결과"}
+        fake_http.post.return_value = fake_resp
+
+        provider = ApiKeyProvider(http_client=fake_http)
+        self.assertTrue(provider.is_ready(cfg))
+        res = provider.transcribe_wav(encode_wav_bytes(_make_tone(0.1), SAMPLE_RATE), cfg, duration_sec=0.1)
+        self.assertEqual(res.text, "무료 API 키 결과")
+        self.assertEqual(res.provider_id, "api_key")
+        sent_headers = fake_http.post.call_args.kwargs["headers"]
+        self.assertEqual(sent_headers["x-goog-api-key"], fake_key)
+
+    def test_paid_pass_provider_and_router(self) -> None:
+        from src.providers.paid_pass_provider import PaidPassProvider
+        from src.transcriber import ProviderRouter
+
+        cfg = AppConfig(auth_mode="paid_pass")
+        cfg.set_pass_token("pass-tok-xyz")
+        fake_http = mock.MagicMock()
+        fake_resp = mock.MagicMock()
+        fake_resp.ok = True
+        fake_resp.json.return_value = {
+            "text": "유료 패스 변환 성공",
+            "duration_sec": 3.5,
+            "remaining_minutes": 1196.5,
+        }
+        fake_http.post.return_value = fake_resp
+
+        provider = PaidPassProvider(http_client=fake_http)
+        self.assertTrue(provider.is_ready(cfg))
+        res = provider.transcribe_wav(encode_wav_bytes(_make_tone(0.1), SAMPLE_RATE), cfg, duration_sec=3.5)
+        self.assertEqual(res.text, "유료 패스 변환 성공")
+        self.assertAlmostEqual(res.remaining_minutes or 0.0, 1196.5, places=1)
+        self.assertEqual(fake_http.post.call_args.kwargs["headers"]["Authorization"], "Bearer pass-tok-xyz")
+
+        fake_oauth = mock.MagicMock()
+        router = ProviderRouter(fake_oauth)
+        self.assertEqual(router.get_provider(AppConfig(auth_mode="api_key")).provider_id, "api_key")
+        self.assertEqual(router.get_provider(AppConfig(auth_mode="oauth")).provider_id, "oauth")
+        self.assertEqual(router.get_provider(AppConfig(auth_mode="paid_pass")).provider_id, "paid_pass")
+
+    def test_classify_error_short_hud_messages_and_retryable(self) -> None:
+        import requests as req
+
+        from src.providers.base import GeminiAPIError, classify_error
+
+        cases = [
+            (req.exceptions.ConnectionError("DNS fail"), "api_key", "인터넷 연결 없음", "network", True),
+            (req.exceptions.Timeout("timed out"), "api_key", "요청 시간 초과", "timeout", True),
+            (GeminiAPIError(429, "quota"), "api_key", "오늘 무료 한도 초과", "quota_429", True),
+            (GeminiAPIError(429, "quota"), "oauth", "API 한도 초과", "quota_429", True),
+            (GeminiAPIError(401, "invalid"), "api_key", "API 키 확인 필요", "auth", False),
+            (GeminiAPIError(402, "exhausted"), "paid_pass", "패스 잔여시간 부족", "quota_402", False),
+        ]
+        for exc, mode, expected_hud, expected_kind, expected_retry in cases:
+            hud_msg, detail_msg, kind, retryable = classify_error(exc, auth_mode=mode)
+            self.assertEqual(hud_msg, expected_hud)
+            self.assertLessEqual(len(hud_msg), 13)
+            self.assertEqual(kind, expected_kind)
+            self.assertEqual(retryable, expected_retry)
+            self.assertTrue(detail_msg)
+
+
+class TestAnalytics(unittest.TestCase):
+    def test_opt_out_whitelist_and_failure_safety(self) -> None:
+        import requests as req
+
+        from src.analytics import AnalyticsClient, sanitize_properties
+
+        cleaned = sanitize_properties(
+            {
+                "auth_mode": "api_key",
+                "duration_bucket": "5-15s",
+                "text": "절대 보내면 안 됨",
+                "api_key": "AIzaSecret",
+                "email": "user@example.com",
+            }
+        )
+        self.assertEqual(cleaned, {"auth_mode": "api_key", "duration_bucket": "5-15s"})
+
+        cfg_off = AppConfig(auth_mode="api_key", analytics_enabled=False, install_id="inst-1")
+        client_off = AnalyticsClient(
+            get_config=lambda: cfg_off,
+            posthog_api_key="phc_test",
+            async_send=False,
+        )
+        with mock.patch("src.analytics.requests.post") as mock_post:
+            client_off.track("app_started", {"text": "secret"})
+            mock_post.assert_not_called()
+
+        cfg_on = AppConfig(auth_mode="api_key", analytics_enabled=True, install_id="inst-2")
+        client_on = AnalyticsClient(
+            get_config=lambda: cfg_on,
+            posthog_api_key="phc_test",
+            async_send=False,
+        )
+        with mock.patch("src.analytics.requests.post", side_effect=req.exceptions.ConnectionError("offline")) as mock_post:
+            # 네트워크 장애 시에도 예외 없이 조용히 무시되어야 한다.
+            client_on.track("transcription_succeeded", {"text": "secret", "api_key": "x", "duration_bucket": "0-5s"})
+            mock_post.assert_called_once()
+            sent_props = mock_post.call_args.kwargs["json"]["properties"]
+            self.assertNotIn("text", sent_props)
+            self.assertNotIn("api_key", sent_props)
+            self.assertEqual(sent_props["duration_bucket"], "0-5s")
+
+
+class TestFeatureFlags(unittest.TestCase):
+    def test_paid_pass_ui_flag_default_hidden_and_env_override(self) -> None:
+        from src.features import is_paid_pass_ui_enabled
+
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+
+            os.environ.pop("DALBIT_ENABLE_PAID_UI", None)
+            self.assertFalse(is_paid_pass_ui_enabled())
+        with mock.patch.dict("os.environ", {"DALBIT_ENABLE_PAID_UI": "1"}, clear=False):
+            self.assertTrue(is_paid_pass_ui_enabled())
+        with mock.patch.dict("os.environ", {"DALBIT_ENABLE_PAID_UI": "0"}, clear=False):
+            self.assertFalse(is_paid_pass_ui_enabled())
+
+
 if __name__ == "__main__":
     unittest.main()

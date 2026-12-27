@@ -27,15 +27,30 @@ def create_tray_icon(state: str = "idle", size: int = 64) -> Image.Image:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # 원형 배경
     draw.ellipse((4, 4, size - 4, size - 4), fill=color)
-    # 마이크 캡슐
-    draw.rounded_rectangle((23, 14, 41, 37), radius=9, fill="#FFFFFF")
-    # 마이크 스탠드 호
-    draw.arc((16, 20, 48, 46), start=0, end=180, fill="#FFFFFF", width=4)
-    # 마이크 기둥 & 받침
-    draw.line((32, 45, 32, 52), fill="#FFFFFF", width=4)
-    draw.line((23, 52, 41, 52), fill="#FFFFFF", width=4)
+    scale = size / 64.0
+    draw.rounded_rectangle(
+        (int(23 * scale), int(14 * scale), int(41 * scale), int(37 * scale)),
+        radius=max(2, int(9 * scale)),
+        fill="#FFFFFF",
+    )
+    draw.arc(
+        (int(16 * scale), int(20 * scale), int(48 * scale), int(46 * scale)),
+        start=0,
+        end=180,
+        fill="#FFFFFF",
+        width=max(2, int(4 * scale)),
+    )
+    draw.line(
+        (int(32 * scale), int(45 * scale), int(32 * scale), int(52 * scale)),
+        fill="#FFFFFF",
+        width=max(2, int(4 * scale)),
+    )
+    draw.line(
+        (int(23 * scale), int(52 * scale), int(41 * scale), int(52 * scale)),
+        fill="#FFFFFF",
+        width=max(2, int(4 * scale)),
+    )
     return img
 
 
@@ -50,6 +65,9 @@ class TrayController:
         on_set_transcription_mode: Callable[[str], None],
         on_open_settings: Callable[[], None],
         on_quit: Callable[[], None],
+        has_retryable_audio: Callable[[], bool] | None = None,
+        on_retry_last: Callable[[], None] | None = None,
+        on_open_onboarding: Callable[[], None] | None = None,
     ) -> None:
         self._get_config = get_config
         self._on_toggle_record = on_toggle_record
@@ -57,15 +75,27 @@ class TrayController:
         self._on_set_transcription_mode = on_set_transcription_mode
         self._on_open_settings = on_open_settings
         self._on_quit = on_quit
+        self._has_retryable_audio = has_retryable_audio
+        self._on_retry_last = on_retry_last
+        self._on_open_onboarding = on_open_onboarding
         self._icon: pystray.Icon | None = None
         self._icons_cache = {s: create_tray_icon(s) for s in STATE_COLORS}
         self._state = "idle"
+
+    def _can_retry(self) -> bool:
+        return bool(self._has_retryable_audio and self._on_retry_last and self._has_retryable_audio())
 
     def _build_menu(self) -> pystray.Menu:
         return pystray.Menu(
             pystray.MenuItem(
                 "🎙 녹음 시작 / 중지",
                 lambda _i, _m: self._on_toggle_record(),
+            ),
+            pystray.MenuItem(
+                "🔁 실패한 마지막 녹음 다시 변환",
+                lambda _i, _m: self._on_retry_last() if self._on_retry_last else None,
+                enabled=lambda _m: self._can_retry(),
+                visible=lambda _m: self._can_retry(),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -136,6 +166,15 @@ class TrayController:
             self._icon.update_menu()
         except Exception as exc:
             logger.debug("트레이 상태 업데이트 실패: %s", exc)
+
+    def notify(self, title: str, message: str) -> None:
+        """트레이 풍선 알림을 안전하게 표시한다 (실패 시 조용히 무시)."""
+        if self._icon is None:
+            return
+        try:
+            self._icon.notify(message, title)
+        except Exception as exc:
+            logger.debug("트레이 알림 표시 생략: %s", exc)
 
     def stop(self) -> None:
         if self._icon is not None:

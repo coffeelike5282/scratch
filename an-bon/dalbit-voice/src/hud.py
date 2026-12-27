@@ -307,7 +307,7 @@ class FloatingHUD:
     def show_info(self, message: str, duration_ms: int = 1500) -> None:
         self._show_toast(COLOR_INFO, "#32365E", message, duration_ms=duration_ms)
 
-    def show_error(self, message: str, duration_ms: int = 2600) -> None:
+    def show_error(self, message: str, duration_ms: int = 3000) -> None:
         self._show_toast(COLOR_ERROR, "#5A2229", message, duration_ms=duration_ms)
 
     def hide(self) -> None:
