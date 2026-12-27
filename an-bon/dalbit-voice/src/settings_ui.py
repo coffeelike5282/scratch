@@ -80,16 +80,22 @@ class SettingsWindow:
         win = tk.Toplevel(self.root)
         self._win = win
         win.title("달빛 보이스 설정")
-        win.geometry("650x660")
-        win.minsize(580, 580)
+        win_w = 660
+        screen_h = win.winfo_screenheight()
+        screen_w = win.winfo_screenwidth()
+        win_h = min(720, max(540, screen_h - 100))
+        pos_x = max(0, (screen_w - win_w) // 2)
+        pos_y = max(0, (screen_h - win_h) // 2 - 20)
+        win.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        win.minsize(580, 520)
         win.configure(bg=BG_DARK)
         win.protocol("WM_DELETE_WINDOW", self._close)
 
         self._apply_ttk_theme(win)
 
-        # 헤더
-        header = tk.Frame(win, bg=BG_DARK, padx=20, pady=14)
-        header.pack(fill=tk.X)
+        # 헤더 (상단 고정)
+        header = tk.Frame(win, bg=BG_DARK, padx=20, pady=12)
+        header.pack(side=tk.TOP, fill=tk.X)
         tk.Label(
             header, text="달빛 보이스 (Dalbit Voice)",
             bg=BG_DARK, fg=FG_TEXT, font=("Malgun Gothic", 14, "bold"),
@@ -99,36 +105,76 @@ class SettingsWindow:
             bg=BG_DARK, fg=ACCENT, font=("Malgun Gothic", 9, "bold"),
         ).pack(side=tk.RIGHT, pady=4)
 
-        # 노트북 탭
-        notebook = ttk.Notebook(win)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 8))
-
-        tab_basic = tk.Frame(notebook, bg=BG_PANEL, padx=18, pady=14)
-        tab_vocab = tk.Frame(notebook, bg=BG_PANEL, padx=18, pady=14)
-        tab_history = tk.Frame(notebook, bg=BG_PANEL, padx=18, pady=14)
-
-        notebook.add(tab_basic, text="  기본 설정  ")
-        notebook.add(tab_vocab, text="  전문용어 사전  ")
-        notebook.add(tab_history, text="  최근 기록 & 비용  ")
-
-        self._build_basic_tab(tab_basic, cfg)
-        self._build_vocab_tab(tab_vocab, cfg)
-        self._build_history_tab(tab_history, cfg)
-
-        # 하단 버튼 영역
+        # 하단 버튼 영역 (notebook보다 먼저 pack 하여 항상 고정 노출)
         footer = tk.Frame(win, bg=BG_DARK, padx=16, pady=12)
-        footer.pack(fill=tk.X)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+        divider = tk.Frame(win, bg="#2D3347", height=1)
+        divider.pack(side=tk.BOTTOM, fill=tk.X)
+
+        tk.Label(
+            footer,
+            text="변경 후 우측 '저장 및 적용'을 눌러주세요",
+            bg=BG_DARK, fg=FG_MUTED, font=("Malgun Gothic", 8),
+        ).pack(side=tk.LEFT)
         tk.Button(
             footer, text="취소", command=self._close,
             bg="#262C3D", fg=FG_TEXT, activebackground="#323A52", activeforeground=FG_TEXT,
             relief=tk.FLAT, padx=18, pady=7, font=("Malgun Gothic", 9),
         ).pack(side=tk.RIGHT, padx=(8, 0))
-        tk.Button(
+        self._btn_save = tk.Button(
             footer, text="저장 및 적용", command=self._handle_save,
             bg=ACCENT, fg="#FFFFFF", activebackground=ACCENT_HOVER, activeforeground="#FFFFFF",
             relief=tk.FLAT, padx=22, pady=7, font=("Malgun Gothic", 9, "bold"),
-        ).pack(side=tk.RIGHT)
+        )
+        self._btn_save.pack(side=tk.RIGHT)
 
+        # 노트북 탭
+        notebook = ttk.Notebook(win)
+        notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=16, pady=(0, 8))
+
+        tab_basic_outer = tk.Frame(notebook, bg=BG_PANEL)
+        tab_vocab = tk.Frame(notebook, bg=BG_PANEL, padx=18, pady=14)
+        tab_history = tk.Frame(notebook, bg=BG_PANEL, padx=18, pady=14)
+
+        notebook.add(tab_basic_outer, text="  기본 설정  ")
+        notebook.add(tab_vocab, text="  전문용어 사전  ")
+        notebook.add(tab_history, text="  최근 기록 & 비용  ")
+
+        # 기본 설정 탭 스크롤 영역
+        basic_canvas = tk.Canvas(tab_basic_outer, bg=BG_PANEL, highlightthickness=0, bd=0)
+        basic_scroll = tk.Scrollbar(tab_basic_outer, orient=tk.VERTICAL, command=basic_canvas.yview)
+        tab_basic = tk.Frame(basic_canvas, bg=BG_PANEL, padx=18, pady=14)
+        basic_win_id = basic_canvas.create_window((0, 0), window=tab_basic, anchor="nw")
+        basic_canvas.configure(yscrollcommand=basic_scroll.set)
+
+        basic_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        basic_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        tab_basic.bind(
+            "<Configure>",
+            lambda _e: basic_canvas.configure(scrollregion=basic_canvas.bbox("all")),
+        )
+        basic_canvas.bind(
+            "<Configure>",
+            lambda e: basic_canvas.itemconfigure(basic_win_id, width=e.width),
+        )
+
+        def _on_mousewheel(event) -> None:
+            try:
+                if basic_canvas.winfo_exists():
+                    basic_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            except Exception:
+                pass
+
+        basic_canvas.bind("<Enter>", lambda _e: basic_canvas.bind_all("<MouseWheel>", _on_mousewheel))
+        basic_canvas.bind("<Leave>", lambda _e: basic_canvas.unbind_all("<MouseWheel>"))
+        win.bind("<Destroy>", lambda _e: basic_canvas.unbind_all("<MouseWheel>") if _e.widget is win else None)
+
+        self._build_basic_tab(tab_basic, cfg)
+        self._build_vocab_tab(tab_vocab, cfg)
+        self._build_history_tab(tab_history, cfg)
+
+        self._footer = footer
         win.lift()
         win.focus_force()
 
