@@ -34,7 +34,30 @@ Write-Host "[1/3] Windows 멀티 해상도 아이콘 생성 중..." -ForegroundC
 if ($LASTEXITCODE -ne 0) { throw "아이콘 생성 실패" }
 
 Write-Host "[2/3] PyInstaller 포터블 빌드 실행 중 (v$Version)..." -ForegroundColor Cyan
-& $PythonExe -m PyInstaller --clean --noconfirm "dalbit_voice.spec"
+$BuildArgs = @(
+    "-m", "PyInstaller",
+    "--clean",
+    "--noconfirm",
+    "--onedir",
+    "--windowed",
+    "--name", "DalbitVoice",
+    "--icon", "assets\dalbit_voice.ico",
+    "--specpath", "build",
+    "--hidden-import", "pystray._win32",
+    "--hidden-import", "pynput.keyboard._win32",
+    "--hidden-import", "pynput.mouse._win32",
+    "--hidden-import", "sounddevice",
+    "--hidden-import", "PIL._tkinter_finder",
+    "--hidden-import", "google.auth.transport.requests",
+    "--hidden-import", "google_auth_oauthlib.flow",
+    "--hidden-import", "requests",
+    "--hidden-import", "pyperclip",
+    "--hidden-import", "zoneinfo",
+    "--exclude-module", "pytest",
+    "--exclude-module", "unittest",
+    "main.py"
+)
+& $PythonExe @BuildArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller 빌드 실패" }
 
 $DistFolder = Join-Path $ProjectDir "dist\DalbitVoice"
