@@ -1,0 +1,7 @@
+google-genai>=3.8.0
+sounddevice>=0.5.0
+numpy>=1.26.0
+pynput>=1.7.7
+pystray>=0.19.5
+Pillow>=10.0.0
+pyperclip>=1.9.0
