@@ -29,7 +29,7 @@ from src.config import (
     parse_vocabulary_text,
     save_config,
 )
-from src.hotkey import HotkeyStateTracker, parse_hotkey
+from src.hotkey import HotkeyStateTracker, parse_hotkey, vk_to_token
 from src.oauth import (
     OAuthManager,
     extract_project_id_from_secret,
@@ -286,30 +286,60 @@ class TestTranscriber(unittest.TestCase):
 
 
 class TestHotkey(unittest.TestCase):
-    def test_parse_hotkey(self) -> None:
+    def test_parse_hotkey_and_vk_mapping(self) -> None:
         self.assertEqual(parse_hotkey("Ctrl+Alt+Space"), frozenset({"ctrl", "alt", "space"}))
         self.assertEqual(parse_hotkey("LCTRL + F9"), frozenset({"ctrl", "f9"}))
+        self.assertEqual(vk_to_token(0x20), "space")
+        self.assertEqual(vk_to_token(0xA2), "ctrl")
+        self.assertEqual(vk_to_token(0xA0), "shift")
+        self.assertEqual(vk_to_token(0x1B), "esc")
+        self.assertEqual(vk_to_token(0x78), "f9")
 
-    def test_toggle_edge_trigger_and_cancel(self) -> None:
+    def test_toggle_edge_trigger_suppress_and_cancel(self) -> None:
         events: list[str] = []
+        recording = {"active": False}
         tracker = HotkeyStateTracker(
-            hotkey="ctrl+alt+space",
+            hotkey="ctrl+shift+space",
             trigger_mode="toggle",
             on_toggle=lambda: events.append("toggle"),
             on_cancel=lambda: events.append("cancel"),
+            is_recording_fn=lambda: recording["active"],
         )
-        tracker.handle_press("ctrl")
-        tracker.handle_press("alt")
-        tracker.handle_press("space")
-        tracker.handle_press("space")
+        # 일반 단독 space는 차단하지 않음
+        self.assertFalse(tracker.handle_press("space"))
+        self.assertFalse(tracker.handle_release("space"))
+
+        # 대기 중 Esc는 차단하지 않고 cancel도 미호출
+        self.assertFalse(tracker.handle_press("esc"))
+        self.assertFalse(tracker.handle_release("esc"))
+        self.assertEqual(events, [])
+
+        # ctrl+shift+space: modifier는 통과(False), space press/반복/release는 모두 차단(True)
+        self.assertFalse(tracker.handle_press("ctrl"))
+        self.assertFalse(tracker.handle_press("shift"))
+        self.assertTrue(tracker.handle_press("space"))
+        self.assertTrue(tracker.handle_press("space"))  # OS 키 반복
         self.assertEqual(events, ["toggle"])
+        self.assertTrue(tracker.handle_release("space"))
+        self.assertFalse(tracker.handle_release("shift"))
+        self.assertFalse(tracker.handle_release("ctrl"))
 
-        tracker.handle_release("space")
-        tracker.handle_press("space")
-        self.assertEqual(events, ["toggle", "toggle"])
+        # 녹음 중 Esc는 차단(True)하고 cancel 호출, keyup도 차단(True)
+        recording["active"] = True
+        self.assertTrue(tracker.handle_press("esc"))
+        self.assertEqual(events, ["toggle", "cancel"])
+        self.assertTrue(tracker.handle_release("esc"))
 
-        tracker.handle_press("esc")
-        self.assertEqual(events, ["toggle", "toggle", "cancel"])
+    def test_single_function_key_suppress(self) -> None:
+        events: list[str] = []
+        tracker = HotkeyStateTracker(
+            hotkey="f9",
+            trigger_mode="toggle",
+            on_toggle=lambda: events.append("toggle"),
+        )
+        self.assertTrue(tracker.handle_press("f9"))
+        self.assertTrue(tracker.handle_release("f9"))
+        self.assertEqual(events, ["toggle"])
 
     def test_push_to_talk_start_stop(self) -> None:
         events: list[str] = []
@@ -319,13 +349,13 @@ class TestHotkey(unittest.TestCase):
             on_ptt_start=lambda: events.append("start"),
             on_ptt_stop=lambda: events.append("stop"),
         )
-        tracker.handle_press("ctrl")
-        tracker.handle_press("alt")
-        tracker.handle_press("space")
-        tracker.handle_press("space")
+        self.assertFalse(tracker.handle_press("ctrl"))
+        self.assertFalse(tracker.handle_press("alt"))
+        self.assertTrue(tracker.handle_press("space"))
+        self.assertTrue(tracker.handle_press("space"))
         self.assertEqual(events, ["start"])
-        tracker.handle_release("space")
-        tracker.handle_release("alt")
+        self.assertTrue(tracker.handle_release("space"))
+        self.assertFalse(tracker.handle_release("alt"))
         self.assertEqual(events, ["start", "stop"])
 
 

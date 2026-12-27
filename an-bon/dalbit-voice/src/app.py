@@ -69,6 +69,7 @@ class DalbitVoiceApp:
             on_ptt_start=self.start_recording,
             on_ptt_stop=self.stop_recording_and_transcribe,
             on_cancel=self.cancel_recording,
+            is_recording_fn=lambda: self._state == "recording",
         )
         self.tray = TrayController(
             get_config=lambda: self.config,
