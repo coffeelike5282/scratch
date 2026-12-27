@@ -142,7 +142,12 @@ class SettingsWindow:
 
         # 기본 설정 탭 스크롤 영역
         basic_canvas = tk.Canvas(tab_basic_outer, bg=BG_PANEL, highlightthickness=0, bd=0)
-        basic_scroll = tk.Scrollbar(tab_basic_outer, orient=tk.VERTICAL, command=basic_canvas.yview)
+        basic_scroll = ttk.Scrollbar(
+            tab_basic_outer,
+            orient=tk.VERTICAL,
+            command=basic_canvas.yview,
+            style="Dark.Vertical.TScrollbar",
+        )
         tab_basic = tk.Frame(basic_canvas, bg=BG_PANEL, padx=18, pady=14)
         basic_win_id = basic_canvas.create_window((0, 0), window=tab_basic, anchor="nw")
         basic_canvas.configure(yscrollcommand=basic_scroll.set)
@@ -197,8 +202,44 @@ class SettingsWindow:
         )
         style.configure(
             "Dark.TCombobox",
-            fieldbackground=BG_INPUT, background="#262C3D",
-            foreground=FG_TEXT, arrowcolor=FG_TEXT,
+            fieldbackground=BG_INPUT,
+            background="#262C3D",
+            foreground=FG_TEXT,
+            arrowcolor=FG_TEXT,
+            bordercolor="#2D3347",
+            lightcolor="#2D3347",
+            darkcolor="#2D3347",
+            selectbackground=BG_INPUT,
+            selectforeground=FG_TEXT,
+        )
+        style.map(
+            "Dark.TCombobox",
+            fieldbackground=[("readonly", BG_INPUT), ("focus", BG_INPUT), ("disabled", "#1F2433")],
+            foreground=[("readonly", FG_TEXT), ("focus", FG_TEXT), ("disabled", FG_MUTED)],
+            selectbackground=[("readonly", BG_INPUT), ("focus", BG_INPUT)],
+            selectforeground=[("readonly", FG_TEXT), ("focus", FG_TEXT)],
+            background=[("readonly", "#262C3D"), ("active", "#323A52")],
+            arrowcolor=[("readonly", FG_TEXT), ("active", "#FFFFFF")],
+        )
+        win.option_add("*TCombobox*Listbox.background", BG_INPUT)
+        win.option_add("*TCombobox*Listbox.foreground", FG_TEXT)
+        win.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        win.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+        win.option_add("*TCombobox*Listbox.font", ("Malgun Gothic", 9))
+
+        style.configure(
+            "Dark.Vertical.TScrollbar",
+            background="#2D3347",
+            troughcolor=BG_PANEL,
+            bordercolor=BG_PANEL,
+            arrowcolor=FG_MUTED,
+            darkcolor="#2D3347",
+            lightcolor="#2D3347",
+        )
+        style.map(
+            "Dark.Vertical.TScrollbar",
+            background=[("active", "#3F4863"), ("pressed", "#4F5A7A")],
+            arrowcolor=[("active", FG_TEXT)],
         )
 
     def _label(self, parent: tk.Widget, text: str) -> tk.Label:
