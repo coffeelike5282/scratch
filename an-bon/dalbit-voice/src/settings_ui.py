@@ -343,7 +343,7 @@ class SettingsWindow:
         row_trig = tk.Frame(parent, bg=BG_PANEL)
         row_trig.pack(fill=tk.X, pady=(0, 10))
         tk.Radiobutton(
-            row_trig, text="토글 (한 번 눌러 시작 → 다시 눌러 변환)",
+            row_trig, text="토글 (단축키 시작 → 단축키·Enter·■ 종료)",
             variable=self._trigger_var, value="toggle",
             bg=BG_PANEL, fg=FG_TEXT, selectcolor=BG_INPUT,
             activebackground=BG_PANEL, activeforeground=FG_TEXT,
@@ -358,7 +358,7 @@ class SettingsWindow:
         ).pack(side=tk.LEFT)
 
         # 3. 단축키
-        self._label(parent, "전역 단축키 (예: ctrl+alt+space, f9, ctrl+m · 녹음 취소: Esc)").pack(fill=tk.X, pady=(0, 4))
+        self._label(parent, "전역 단축키 (예: ctrl+alt+space, f9, ctrl+m · 고정: Enter 종료 / Esc 취소)").pack(fill=tk.X, pady=(0, 4))
         self._hotkey_var = tk.StringVar(value=cfg.hotkey)
         hotkey_box = ttk.Combobox(
             parent, textvariable=self._hotkey_var, values=HOTKEY_PRESETS,

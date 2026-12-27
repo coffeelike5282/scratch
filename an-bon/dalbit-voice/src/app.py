@@ -53,7 +53,7 @@ class DalbitVoiceApp:
         self.root.title("DalbitVoiceHiddenRoot")
 
         self.oauth = OAuthManager()
-        self.hud = FloatingHUD(self.root)
+        self.hud = FloatingHUD(self.root, on_stop_click=self.confirm_recording)
         self.settings = SettingsWindow(
             root=self.root,
             get_config=lambda: self.config,
@@ -69,6 +69,7 @@ class DalbitVoiceApp:
             on_ptt_start=self.start_recording,
             on_ptt_stop=self.stop_recording_and_transcribe,
             on_cancel=self.cancel_recording,
+            on_confirm=self.confirm_recording,
             is_recording_fn=lambda: self._state == "recording",
         )
         self.tray = TrayController(
@@ -184,13 +185,17 @@ class DalbitVoiceApp:
         self.ui_call(self._stop_hud_loop)
         self.ui_call(lambda: self.hud.show_info("녹음 취소됨"))
 
-    def stop_recording_and_transcribe(self) -> None:
+    def confirm_recording(self) -> None:
+        """Enter 키 또는 플로팅 HUD 종료 버튼(■) 클릭 시 즉시 변환 진행한다."""
+        self.stop_recording_and_transcribe(skip_min_ptt=True)
+
+    def stop_recording_and_transcribe(self, skip_min_ptt: bool = False) -> None:
         with self._state_lock:
             if self._state != "recording":
                 return
             raw_elapsed = self.recorder.elapsed_seconds
             is_ptt = self.config.trigger_mode == "push_to_talk"
-            if is_ptt and raw_elapsed < MIN_PTT_SECONDS:
+            if is_ptt and not skip_min_ptt and raw_elapsed < MIN_PTT_SECONDS:
                 self.recorder.cancel()
                 self._set_state("idle")
                 self.ui_call(self._stop_hud_loop)

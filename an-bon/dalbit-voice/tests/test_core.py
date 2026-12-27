@@ -293,6 +293,7 @@ class TestHotkey(unittest.TestCase):
         self.assertEqual(vk_to_token(0xA2), "ctrl")
         self.assertEqual(vk_to_token(0xA0), "shift")
         self.assertEqual(vk_to_token(0x1B), "esc")
+        self.assertEqual(vk_to_token(0x0D), "enter")
         self.assertEqual(vk_to_token(0x78), "f9")
 
     def test_toggle_edge_trigger_suppress_and_cancel(self) -> None:
@@ -329,6 +330,26 @@ class TestHotkey(unittest.TestCase):
         self.assertTrue(tracker.handle_press("esc"))
         self.assertEqual(events, ["toggle", "cancel"])
         self.assertTrue(tracker.handle_release("esc"))
+
+    def test_enter_fixed_confirm_suppress(self) -> None:
+        events: list[str] = []
+        recording = {"active": False}
+        tracker = HotkeyStateTracker(
+            hotkey="ctrl+shift+space",
+            trigger_mode="toggle",
+            on_confirm=lambda: events.append("confirm"),
+            is_recording_fn=lambda: recording["active"],
+        )
+        # 대기 중 Enter는 통과(False)하고 confirm 미호출
+        self.assertFalse(tracker.handle_press("enter"))
+        self.assertFalse(tracker.handle_release("enter"))
+        self.assertEqual(events, [])
+
+        # 녹음 중 Enter는 차단(True)하고 confirm 호출, keyup도 차단(True)
+        recording["active"] = True
+        self.assertTrue(tracker.handle_press("enter"))
+        self.assertEqual(events, ["confirm"])
+        self.assertTrue(tracker.handle_release("enter"))
 
     def test_single_function_key_suppress(self) -> None:
         events: list[str] = []

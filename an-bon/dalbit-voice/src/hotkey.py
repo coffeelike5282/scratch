@@ -76,6 +76,8 @@ def vk_to_token(vk_code: int) -> str | None:
         return "space"
     if vk_code == 0x1B:
         return "esc"
+    if vk_code == 0x0D:
+        return "enter"
     if 0x41 <= vk_code <= 0x5A:
         return chr(vk_code).lower()
     if 0x30 <= vk_code <= 0x39:
@@ -100,6 +102,8 @@ def normalize_key_token(key) -> str | None:
             return "space"
         if key == keyboard.Key.esc:
             return "esc"
+        if key == keyboard.Key.enter:
+            return "enter"
         name = key.name
         return name.lower() if name else None
 
@@ -127,6 +131,7 @@ class HotkeyStateTracker:
         on_ptt_start: Callable[[], None] | None = None,
         on_ptt_stop: Callable[[], None] | None = None,
         on_cancel: Callable[[], None] | None = None,
+        on_confirm: Callable[[], None] | None = None,
         is_recording_fn: Callable[[], bool] | None = None,
     ) -> None:
         self._lock = threading.Lock()
@@ -136,6 +141,7 @@ class HotkeyStateTracker:
         self.on_ptt_start = on_ptt_start
         self.on_ptt_stop = on_ptt_stop
         self.on_cancel = on_cancel
+        self.on_confirm = on_confirm
         self.is_recording_fn = is_recording_fn
         self._pressed: set[str] = set()
         self._suppressed_tokens: set[str] = set()
@@ -182,6 +188,16 @@ class HotkeyStateTracker:
                 with self._lock:
                     self._suppressed_tokens.add("esc")
                 callback = self.on_cancel
+                should_suppress = True
+            self._invoke(callback, dispatch_async)
+            return should_suppress
+
+        if token == "enter":
+            is_rec = (self.on_confirm is not None) if self.is_recording_fn is None else bool(self.is_recording_fn())
+            if is_rec:
+                with self._lock:
+                    self._suppressed_tokens.add("enter")
+                callback = self.on_confirm
                 should_suppress = True
             self._invoke(callback, dispatch_async)
             return should_suppress
@@ -250,6 +266,7 @@ class GlobalHotkeyManager:
         on_ptt_start: Callable[[], None] | None = None,
         on_ptt_stop: Callable[[], None] | None = None,
         on_cancel: Callable[[], None] | None = None,
+        on_confirm: Callable[[], None] | None = None,
         is_recording_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.tracker = HotkeyStateTracker(
@@ -259,6 +276,7 @@ class GlobalHotkeyManager:
             on_ptt_start=on_ptt_start,
             on_ptt_stop=on_ptt_stop,
             on_cancel=on_cancel,
+            on_confirm=on_confirm,
             is_recording_fn=is_recording_fn,
         )
         self._listener: keyboard.Listener | None = None

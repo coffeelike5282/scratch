@@ -1,4 +1,4 @@
-"""포커스를 뺏지 않는(WS_EX_NOACTIVATE) 다크 글래스 플로팅 알약 HUD."""
+"""포커스를 뺏지 않는(WS_EX_NOACTIVATE) 다크 글래스 플로팅 알약 HUD (종료 버튼 ■ 포함)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import ctypes
 import logging
 import sys
 import tkinter as tk
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -31,17 +32,27 @@ COLOR_TRANSCRIBING = "#F59E0B"
 COLOR_DONE = "#10B981"
 COLOR_INFO = "#6366F1"
 COLOR_ERROR = "#F87171"
+STOP_BTN_BG = "#2A1C22"
+STOP_BTN_BG_HOVER = "#4A232B"
+STOP_BTN_ICON = "#FCA5A5"
 
-HUD_WIDTH = 330
-HUD_HEIGHT = 56
-BAR_COUNT = 12
+HUD_WIDTH = 384
+HUD_HEIGHT = 64
+BAR_COUNT = 10
+BAR_START_X = 186
+BAR_GAP = 10
 
 
 class FloatingHUD:
     """활성 창 포커스를 유지한 채 화면 하단 중앙에 상태를 표시하는 오버레이 HUD."""
 
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        on_stop_click: Callable[[], None] | None = None,
+    ) -> None:
         self.root = root
+        self._on_stop_click = on_stop_click
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
@@ -92,25 +103,28 @@ class FloatingHUD:
 
     def _build_canvas_items(self) -> None:
         self._card_bg = self._round_rect(
-            2, 2, HUD_WIDTH - 2, HUD_HEIGHT - 2, 26,
+            2, 2, HUD_WIDTH - 2, HUD_HEIGHT - 2, 28,
             fill=BG_CARD, outline=BORDER_COLOR, width=1.5,
         )
         # 상태 점
         self._dot = self.canvas.create_oval(
-            18, 21, 32, 35, fill=COLOR_INFO, outline=""
+            18, 25, 32, 39, fill=COLOR_INFO, outline=""
         )
-        # 상태 텍스트 / 경과 시간
+        # 상태 텍스트
         self._status_text = self.canvas.create_text(
-            44, 28, text="준비됨", fill=TEXT_MAIN,
+            44, 32, text="준비됨", fill=TEXT_MAIN,
             font=("Malgun Gothic", 10, "bold"), anchor="w",
         )
-        # 12막대 음량 이퀄라이저
+        # 녹음 중 고정 단축키 힌트
+        self._hint_text = self.canvas.create_text(
+            44, 46, text="Enter 종료 · Esc 취소", fill=TEXT_SUB,
+            font=("Malgun Gothic", 8), anchor="w", state=tk.HIDDEN,
+        )
+        # 10막대 음량 이퀄라이저
         self._bars: list[int] = []
-        bar_start_x = 188
-        bar_gap = 10
         cy = HUD_HEIGHT // 2
         for i in range(BAR_COUNT):
-            x = bar_start_x + i * bar_gap
+            x = BAR_START_X + i * BAR_GAP
             item = self.canvas.create_line(
                 x, cy - 3, x, cy + 3,
                 fill=COLOR_RECORDING, width=4, capstyle=tk.ROUND,
@@ -119,9 +133,49 @@ class FloatingHUD:
 
         # 시간 표시 (녹음 모드 전용)
         self._time_text = self.canvas.create_text(
-            HUD_WIDTH - 18, 28, text="00:00", fill=TEXT_SUB,
+            326, 32, text="00:00", fill=TEXT_SUB,
             font=("Consolas", 10, "bold"), anchor="e",
         )
+
+        # 우측 네모난 레코드 종료 버튼 (■)
+        self._stop_btn_bg = self._round_rect(
+            336, 15, 370, 49, 8,
+            fill=STOP_BTN_BG, outline=COLOR_RECORDING, width=1.4,
+            tags=("stop_btn",),
+        )
+        self._stop_btn_icon = self.canvas.create_rectangle(
+            347, 26, 359, 38,
+            fill=STOP_BTN_ICON, outline="",
+            tags=("stop_btn",),
+        )
+        self.canvas.tag_bind("stop_btn", "<Button-1>", self._handle_stop_click)
+        self.canvas.tag_bind("stop_btn", "<Enter>", self._on_stop_hover_enter)
+        self.canvas.tag_bind("stop_btn", "<Leave>", self._on_stop_hover_leave)
+        self._set_stop_button_visible(False)
+
+    def _handle_stop_click(self, _event=None) -> str:
+        if self._mode == "recording" and self._on_stop_click is not None:
+            self._on_stop_click()
+        return "break"
+
+    def _on_stop_hover_enter(self, _event=None) -> None:
+        if self._mode != "recording":
+            return
+        self.canvas.itemconfigure(self._stop_btn_bg, fill=STOP_BTN_BG_HOVER)
+        self.canvas.itemconfigure(self._stop_btn_icon, fill="#FFFFFF")
+        self.canvas.configure(cursor="hand2")
+
+    def _on_stop_hover_leave(self, _event=None) -> None:
+        self.canvas.itemconfigure(self._stop_btn_bg, fill=STOP_BTN_BG)
+        self.canvas.itemconfigure(self._stop_btn_icon, fill=STOP_BTN_ICON)
+        self.canvas.configure(cursor="")
+
+    def _set_stop_button_visible(self, visible: bool) -> None:
+        state = tk.NORMAL if visible else tk.HIDDEN
+        self.canvas.itemconfigure(self._stop_btn_bg, state=state)
+        self.canvas.itemconfigure(self._stop_btn_icon, state=state)
+        if not visible:
+            self._on_stop_hover_leave()
 
     def _place_bottom_center(self) -> None:
         sw = self.win.winfo_screenwidth()
@@ -185,15 +239,12 @@ class FloatingHUD:
 
     def _update_bars(self, level: float, color: str) -> None:
         clamped = max(0.06, min(1.0, float(level)))
-        # 좌측으로 한 칸씩 밀어 파형처럼 흐르게 표시
         self._bar_levels = self._bar_levels[1:] + [clamped]
         cy = HUD_HEIGHT // 2
-        bar_start_x = 188
-        bar_gap = 10
         for i, item in enumerate(self._bars):
             val = self._bar_levels[i]
-            half_h = 3 + int(val * 13)
-            x = bar_start_x + i * bar_gap
+            half_h = 3 + int(val * 14)
+            x = BAR_START_X + i * BAR_GAP
             self.canvas.coords(item, x, cy - half_h, x, cy + half_h)
             self.canvas.itemconfigure(item, fill=color, state=tk.NORMAL)
 
@@ -202,31 +253,42 @@ class FloatingHUD:
         mins = int(elapsed_sec) // 60
         secs = int(elapsed_sec) % 60
         self.canvas.itemconfigure(self._dot, fill=COLOR_RECORDING)
+        self.canvas.coords(self._status_text, 44, 24)
         self.canvas.itemconfigure(self._status_text, text="녹음 중...", fill=TEXT_MAIN)
+        self.canvas.itemconfigure(self._hint_text, state=tk.NORMAL)
+        self.canvas.coords(self._time_text, 326, 32)
         self.canvas.itemconfigure(self._time_text, text=f"{mins:02d}:{secs:02d}", fill=TEXT_MAIN, state=tk.NORMAL)
         self.canvas.itemconfigure(self._card_bg, outline="#5A2229")
         self._update_bars(level, COLOR_RECORDING)
+        self._set_stop_button_visible(True)
         self._show_no_activate()
 
     def show_transcribing(self) -> None:
         self._mode = "transcribing"
         self.canvas.itemconfigure(self._dot, fill=COLOR_TRANSCRIBING)
+        self.canvas.coords(self._status_text, 44, 32)
         self.canvas.itemconfigure(self._status_text, text="변환 중...", fill=TEXT_MAIN)
+        self.canvas.itemconfigure(self._hint_text, state=tk.HIDDEN)
+        self.canvas.coords(self._time_text, HUD_WIDTH - 20, 32)
         self.canvas.itemconfigure(self._time_text, text="AI", fill=COLOR_TRANSCRIBING, state=tk.NORMAL)
         self.canvas.itemconfigure(self._card_bg, outline="#5C4418")
         self._set_bars_visible(False)
+        self._set_stop_button_visible(False)
         self._show_no_activate()
 
     def _show_toast(self, dot_color: str, border_color: str, text: str, duration_ms: int = 1600) -> None:
         self._mode = "toast"
         clean = text.replace("\n", " ").strip()
-        if len(clean) > 22:
-            clean = clean[:22] + "…"
+        if len(clean) > 26:
+            clean = clean[:26] + "…"
         self.canvas.itemconfigure(self._dot, fill=dot_color)
+        self.canvas.coords(self._status_text, 44, 32)
         self.canvas.itemconfigure(self._status_text, text=clean, fill=TEXT_MAIN)
+        self.canvas.itemconfigure(self._hint_text, state=tk.HIDDEN)
         self.canvas.itemconfigure(self._time_text, state=tk.HIDDEN)
         self.canvas.itemconfigure(self._card_bg, outline=border_color)
         self._set_bars_visible(False)
+        self._set_stop_button_visible(False)
         self._show_no_activate()
         self._schedule_hide(duration_ms)
 
@@ -242,6 +304,7 @@ class FloatingHUD:
     def hide(self) -> None:
         self._mode = "hidden"
         self._hide_after_id = None
+        self._set_stop_button_visible(False)
         if sys.platform == "win32" and self._hwnd:
             try:
                 ctypes.windll.user32.ShowWindow(self._hwnd, SW_HIDE)
