@@ -1,11 +1,12 @@
-"""달빛 보이스 설정 창 (기본 설정 / 전문용어 사전 / 최근 기록 & 비용)."""
+"""달빛 보이스 설정 창 (Google OAuth 2.0 / 기본 설정 / 전문용어 사전 / 최근 기록 & 비용)."""
 
 from __future__ import annotations
 
 import threading
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
 import pyperclip
@@ -21,6 +22,12 @@ from src.config import (
     parse_vocabulary_text,
     save_config,
     set_windows_autostart,
+)
+from src.oauth import (
+    DEFAULT_CLIENT_SECRET_PATH,
+    OAuthManager,
+    extract_project_id_from_secret,
+    validate_client_secret_file,
 )
 from src.transcriber import GeminiTranscriber, estimate_cost_krw
 
@@ -42,24 +49,27 @@ LANGUAGE_OPTIONS = [
 
 
 class SettingsWindow:
-    """3탭 다크 모던 설정 UI."""
+    """3탭 다크 모던 설정 UI (Google OAuth 2.0 인증)."""
 
     def __init__(
         self,
         root: tk.Tk,
         get_config: Callable[[], AppConfig],
         on_save: Callable[[AppConfig], None],
+        oauth: OAuthManager,
         on_hotkey_pause: Callable[[bool], None] | None = None,
     ) -> None:
         self.root = root
         self._get_config = get_config
         self._on_save = on_save
+        self._oauth = oauth
         self._on_hotkey_pause = on_hotkey_pause
         self._win: tk.Toplevel | None = None
         self._device_map: dict[str, int | None] = {"시스템 기본 마이크": None}
 
     def show(self) -> None:
         if self._win is not None and self._win.winfo_exists():
+            self._update_auth_badge()
             self._refresh_history_tab()
             self._win.deiconify()
             self._win.lift()
@@ -70,8 +80,8 @@ class SettingsWindow:
         win = tk.Toplevel(self.root)
         self._win = win
         win.title("달빛 보이스 설정")
-        win.geometry("620x600")
-        win.minsize(560, 520)
+        win.geometry("650x660")
+        win.minsize(580, 580)
         win.configure(bg=BG_DARK)
         win.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -85,7 +95,7 @@ class SettingsWindow:
             bg=BG_DARK, fg=FG_TEXT, font=("Malgun Gothic", 14, "bold"),
         ).pack(side=tk.LEFT)
         tk.Label(
-            header, text="gemini-transcribe-1 · GPU 0%",
+            header, text="gemini-transcribe-1 · OAuth 2.0 · GPU 0%",
             bg=BG_DARK, fg=ACCENT, font=("Malgun Gothic", 9, "bold"),
         ).pack(side=tk.RIGHT, pady=4)
 
@@ -152,53 +162,99 @@ class SettingsWindow:
         )
 
     def _build_basic_tab(self, parent: tk.Frame, cfg: AppConfig) -> None:
-        # 1. API 키
-        row_key_lbl = tk.Frame(parent, bg=BG_PANEL)
-        row_key_lbl.pack(fill=tk.X, pady=(0, 4))
-        self._label(row_key_lbl, "Gemini API 키").pack(side=tk.LEFT)
-        link = tk.Label(
-            row_key_lbl, text="API 키 발급 (Google AI Studio) ↗",
-            bg=BG_PANEL, fg="#818CF8", cursor="hand2", font=("Malgun Gothic", 8, "underline"),
-        )
-        link.pack(side=tk.RIGHT)
-        link.bind("<Button-1>", lambda _e: webbrowser.open("https://aistudio.google.com/apikey"))
+        # 1. Google OAuth 2.0 로그인 섹션
+        auth_box = tk.Frame(parent, bg=BG_INPUT, padx=12, pady=10, highlightthickness=1, highlightbackground="#2D3347")
+        auth_box.pack(fill=tk.X, pady=(0, 12))
 
-        row_key = tk.Frame(parent, bg=BG_PANEL)
-        row_key.pack(fill=tk.X, pady=(0, 4))
-        self._api_key_var = tk.StringVar(value=cfg.api_key)
-        self._api_entry = tk.Entry(
-            row_key, textvariable=self._api_key_var, show="*",
-            bg=BG_INPUT, fg=FG_TEXT, insertbackground=FG_TEXT,
-            relief=tk.FLAT, font=("Consolas", 10),
+        row_top = tk.Frame(auth_box, bg=BG_INPUT)
+        row_top.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(
+            row_top, text="Google OAuth 2.0 인증",
+            bg=BG_INPUT, fg=FG_TEXT, font=("Malgun Gothic", 9, "bold"),
+        ).pack(side=tk.LEFT)
+        self._auth_badge_lbl = tk.Label(
+            row_top, text="", bg=BG_INPUT, fg=FG_MUTED,
+            font=("Malgun Gothic", 8, "bold"),
         )
-        self._api_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=6, padx=(0, 6))
+        self._auth_badge_lbl.pack(side=tk.RIGHT)
 
-        self._show_key = False
-        btn_eye = tk.Button(
-            row_key, text="보기", width=5,
-            command=lambda: self._toggle_key_visibility(btn_eye),
-            bg="#262C3D", fg=FG_TEXT, relief=tk.FLAT, font=("Malgun Gothic", 8),
+        # client_secret.json 파일 선택
+        row_secret_lbl = tk.Frame(auth_box, bg=BG_INPUT)
+        row_secret_lbl.pack(fill=tk.X, pady=(0, 3))
+        tk.Label(
+            row_secret_lbl, text="OAuth 클라이언트 파일 (client_secret.json)",
+            bg=BG_INPUT, fg=FG_MUTED, font=("Malgun Gothic", 8),
+        ).pack(side=tk.LEFT)
+        guide_link = tk.Label(
+            row_secret_lbl, text="1분 설정 가이드",
+            bg=BG_INPUT, fg="#818CF8", cursor="hand2", font=("Malgun Gothic", 8, "underline"),
         )
-        btn_eye.pack(side=tk.LEFT, ipady=4, padx=(0, 6))
+        guide_link.pack(side=tk.RIGHT)
+        guide_link.bind("<Button-1>", lambda _e: self._show_oauth_guide())
 
+        row_secret = tk.Frame(auth_box, bg=BG_INPUT)
+        row_secret.pack(fill=tk.X, pady=(0, 6))
+        initial_secret = cfg.oauth_client_secret_path
+        if not initial_secret and DEFAULT_CLIENT_SECRET_PATH.exists():
+            initial_secret = str(DEFAULT_CLIENT_SECRET_PATH)
+        self._secret_path_var = tk.StringVar(value=initial_secret)
+        tk.Entry(
+            row_secret, textvariable=self._secret_path_var,
+            bg=BG_PANEL, fg=FG_TEXT, insertbackground=FG_TEXT,
+            relief=tk.FLAT, font=("Consolas", 9),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
+        tk.Button(
+            row_secret, text="파일 선택...", command=self._browse_secret_file,
+            bg="#262C3D", fg=FG_TEXT, relief=tk.FLAT, padx=10, font=("Malgun Gothic", 8),
+        ).pack(side=tk.LEFT, ipady=2)
+
+        # GCP 프로젝트 ID (x-goog-user-project)
+        row_proj = tk.Frame(auth_box, bg=BG_INPUT)
+        row_proj.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(
+            row_proj, text="GCP 프로젝트 ID (자동 감지):",
+            bg=BG_INPUT, fg=FG_MUTED, font=("Malgun Gothic", 8),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        self._project_id_var = tk.StringVar(value=cfg.effective_quota_project_id())
+        tk.Entry(
+            row_proj, textvariable=self._project_id_var,
+            bg=BG_PANEL, fg=FG_TEXT, insertbackground=FG_TEXT,
+            relief=tk.FLAT, font=("Consolas", 9),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
+
+        # 로그인 / 연결 테스트 / 로그아웃 버튼
+        row_btns = tk.Frame(auth_box, bg=BG_INPUT)
+        row_btns.pack(fill=tk.X)
+        self._btn_login = tk.Button(
+            row_btns, text="Google 계정으로 로그인", command=self._start_oauth_login,
+            bg=ACCENT, fg="#FFFFFF", activebackground=ACCENT_HOVER, activeforeground="#FFFFFF",
+            relief=tk.FLAT, padx=14, pady=5, font=("Malgun Gothic", 8, "bold"),
+        )
+        self._btn_login.pack(side=tk.LEFT, padx=(0, 6))
         self._btn_test = tk.Button(
-            row_key, text="연결 테스트", command=self._test_api_key,
-            bg="#262C3D", fg=FG_TEXT, relief=tk.FLAT, font=("Malgun Gothic", 8, "bold"),
-            padx=10,
+            row_btns, text="연결 테스트", command=self._test_oauth_connection,
+            bg="#262C3D", fg=FG_TEXT, relief=tk.FLAT, padx=12, pady=5, font=("Malgun Gothic", 8, "bold"),
         )
-        self._btn_test.pack(side=tk.LEFT, ipady=4)
+        self._btn_test.pack(side=tk.LEFT, padx=(0, 6))
+        self._btn_logout = tk.Button(
+            row_btns, text="로그아웃", command=self._handle_logout,
+            bg="#3B2026", fg="#FCA5A5", relief=tk.FLAT, padx=10, pady=5, font=("Malgun Gothic", 8),
+        )
+        self._btn_logout.pack(side=tk.LEFT)
 
         self._test_status_lbl = tk.Label(
-            parent, text="비워두면 환경변수 GEMINI_API_KEY를 자동 사용합니다.",
-            bg=BG_PANEL, fg=FG_MUTED, font=("Malgun Gothic", 8), anchor="w",
+            auth_box,
+            text="브라우저에서 Google 계정으로 한 번만 로그인하면 token.json으로 자동 갱신됩니다.",
+            bg=BG_INPUT, fg=FG_MUTED, font=("Malgun Gothic", 8), anchor="w",
         )
-        self._test_status_lbl.pack(fill=tk.X, pady=(0, 12))
+        self._test_status_lbl.pack(fill=tk.X, pady=(6, 0))
+        self._update_auth_badge()
 
         # 2. 조작 방식 (토글 / Push-to-Talk)
         self._label(parent, "녹음 조작 방식").pack(fill=tk.X, pady=(0, 4))
         self._trigger_var = tk.StringVar(value=cfg.trigger_mode)
         row_trig = tk.Frame(parent, bg=BG_PANEL)
-        row_trig.pack(fill=tk.X, pady=(0, 12))
+        row_trig.pack(fill=tk.X, pady=(0, 10))
         tk.Radiobutton(
             row_trig, text="토글 (한 번 눌러 시작 → 다시 눌러 변환)",
             variable=self._trigger_var, value="toggle",
@@ -221,11 +277,11 @@ class SettingsWindow:
             parent, textvariable=self._hotkey_var, values=HOTKEY_PRESETS,
             font=("Consolas", 10), style="Dark.TCombobox",
         )
-        hotkey_box.pack(fill=tk.X, ipady=3, pady=(0, 12))
+        hotkey_box.pack(fill=tk.X, ipady=3, pady=(0, 10))
 
         # 4. 변환 모드 & 언어
         grid = tk.Frame(parent, bg=BG_PANEL)
-        grid.pack(fill=tk.X, pady=(0, 12))
+        grid.pack(fill=tk.X, pady=(0, 10))
         grid.columnconfigure(0, weight=1)
         grid.columnconfigure(1, weight=1)
 
@@ -273,7 +329,7 @@ class SettingsWindow:
             parent, textvariable=self._mic_var, values=list(self._device_map.keys()),
             state="readonly", font=("Malgun Gothic", 9), style="Dark.TCombobox",
         )
-        mic_combo.pack(fill=tk.X, ipady=3, pady=(0, 12))
+        mic_combo.pack(fill=tk.X, ipady=3, pady=(0, 10))
 
         # 6. 옵션 체크박스
         opts = tk.Frame(parent, bg=BG_PANEL)
@@ -321,7 +377,6 @@ class SettingsWindow:
         self._update_vocab_count()
 
     def _build_history_tab(self, parent: tk.Frame, cfg: AppConfig) -> None:
-        # 상단 요약 카드
         summary = tk.Frame(parent, bg=BG_INPUT, padx=14, pady=10)
         summary.pack(fill=tk.X, pady=(0, 10))
         self._cost_lbl = tk.Label(
@@ -361,24 +416,163 @@ class SettingsWindow:
 
         self._refresh_history_tab(cfg)
 
-    def _toggle_key_visibility(self, btn: tk.Button) -> None:
-        self._show_key = not self._show_key
-        self._api_entry.configure(show="" if self._show_key else "*")
-        btn.configure(text="숨김" if self._show_key else "보기")
+    def _update_auth_badge(self) -> None:
+        if self._win is None or not self._win.winfo_exists():
+            return
+        cfg = self._get_config()
+        if self._oauth.is_logged_in():
+            email = cfg.oauth_account_email or "계정 연결됨"
+            self._auth_badge_lbl.configure(text=f"🟢 로그인됨 ({email})", fg=SUCCESS)
+            self._btn_logout.configure(state=tk.NORMAL)
+        else:
+            self._auth_badge_lbl.configure(text="⚪ 로그인 필요", fg=FG_MUTED)
+            self._btn_logout.configure(state=tk.DISABLED)
 
-    def _test_api_key(self) -> None:
-        key = self._api_key_var.get().strip() or self._get_config().effective_api_key()
-        self._btn_test.configure(state=tk.DISABLED, text="테스트 중...")
-        self._test_status_lbl.configure(text="Google Gemini 서버에 연결 확인 중...", fg=FG_MUTED)
+    def _browse_secret_file(self) -> None:
+        selected = filedialog.askopenfilename(
+            parent=self._win,
+            title="OAuth 클라이언트 JSON 선택 (client_secret.json)",
+            filetypes=[("JSON 파일", "*.json"), ("모든 파일", "*.*")],
+        )
+        if not selected:
+            return
+        path = Path(selected)
+        ok, msg = validate_client_secret_file(path)
+        if not ok:
+            messagebox.showwarning("파일 확인 필요", msg, parent=self._win)
+            return
+        self._secret_path_var.set(str(path))
+        detected_proj = extract_project_id_from_secret(path)
+        if detected_proj:
+            self._project_id_var.set(detected_proj)
+        self._test_status_lbl.configure(text="OAuth 클라이언트 파일이 선택되었습니다. 로그인 버튼을 눌러 주세요.", fg=SUCCESS)
+
+    def _show_oauth_guide(self) -> None:
+        guide = tk.Toplevel(self._win)
+        guide.title("Google OAuth 2.0 1분 설정 가이드")
+        guide.geometry("500x360")
+        guide.configure(bg=BG_PANEL)
+        guide.transient(self._win)
+
+        tk.Label(
+            guide, text="Google Cloud OAuth 2.0 설정 절차 (최초 1회)",
+            bg=BG_PANEL, fg=FG_TEXT, font=("Malgun Gothic", 11, "bold"), anchor="w",
+        ).pack(fill=tk.X, padx=18, pady=(16, 10))
+
+        steps = (
+            "1. Google Cloud 콘솔에서 'Generative Language API'를 사용 설정합니다.\n\n"
+            "2. Google Auth Platform > Audience(대상)에서\n"
+            "   사용자 유형을 '외부(External)'로 설정하고\n"
+            "   테스트 사용자에 본인 Google 이메일을 추가합니다.\n\n"
+            "3. Google Auth Platform > Clients(클라이언트) > '클라이언트 만들기'\n"
+            "   → 애플리케이션 유형: '데스크톱 앱(Desktop app)' 선택 후 생성합니다.\n\n"
+            "4. 생성된 JSON 파일을 다운로드해 달빛 보이스 설정 창에서\n"
+            "   '파일 선택...'으로 지정한 뒤 'Google 계정으로 로그인'을 클릭합니다.\n\n"
+            "※ '확인되지 않은 앱' 경고가 뜨면 [계속]을 눌러 진행하세요."
+        )
+        tk.Label(
+            guide, text=steps, bg=BG_PANEL, fg=FG_TEXT,
+            font=("Malgun Gothic", 9), justify="left", anchor="w",
+        ).pack(fill=tk.X, padx=18, pady=(0, 14))
+
+        links = tk.Frame(guide, bg=BG_PANEL)
+        links.pack(fill=tk.X, padx=18, pady=(0, 10))
+        for txt, url in [
+            ("1. API 활성화 ↗", "https://console.cloud.google.com/flows/enableapi?apiid=generativelanguage.googleapis.com"),
+            ("2. 테스트 사용자 ↗", "https://console.developers.google.com/auth/audience"),
+            ("3. OAuth 클라이언트 ↗", "https://console.developers.google.com/auth/clients"),
+        ]:
+            tk.Button(
+                links, text=txt, command=lambda u=url: webbrowser.open(u),
+                bg="#262C3D", fg="#A5B4FC", relief=tk.FLAT, padx=10, pady=5,
+                font=("Malgun Gothic", 8, "bold"),
+            ).pack(side=tk.LEFT, padx=(0, 6))
+
+        tk.Button(
+            guide, text="닫기", command=guide.destroy,
+            bg=ACCENT, fg="#FFFFFF", relief=tk.FLAT, padx=18, pady=6,
+            font=("Malgun Gothic", 9, "bold"),
+        ).pack(pady=(6, 12))
+
+    def _start_oauth_login(self) -> None:
+        raw_path = self._secret_path_var.get().strip()
+        secret_path = Path(raw_path) if raw_path else DEFAULT_CLIENT_SECRET_PATH
+        ok, msg = validate_client_secret_file(secret_path)
+        if not ok:
+            self._test_status_lbl.configure(text=msg, fg=DANGER)
+            messagebox.showwarning("OAuth 파일 필요", f"{msg}\n\n우측 상단 '1분 설정 가이드'를 참고해 주세요.", parent=self._win)
+            return
+
+        self._btn_login.configure(state=tk.DISABLED, text="브라우저 로그인 대기 중...")
+        self._btn_test.configure(state=tk.DISABLED)
+        self._test_status_lbl.configure(text="브라우저에서 Google 계정 로그인을 완료해 주세요...", fg=FG_MUTED)
 
         def _worker() -> None:
-            ok, msg = GeminiTranscriber.test_connection(key)
-            color = SUCCESS if ok else DANGER
-            self.root.after(0, lambda: self._finish_test_api_key(msg, color))
+            try:
+                email, detected_proj = self._oauth.login(secret_path)
+                self.root.after(0, lambda: self._finish_oauth_login(True, str(secret_path), email, detected_proj, ""))
+            except Exception as exc:
+                self.root.after(0, lambda: self._finish_oauth_login(False, str(secret_path), "", "", str(exc)))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _finish_test_api_key(self, msg: str, color: str) -> None:
+    def _finish_oauth_login(
+        self,
+        ok: bool,
+        secret_path_str: str,
+        email: str,
+        detected_proj: str,
+        error_msg: str,
+    ) -> None:
+        if self._win is None or not self._win.winfo_exists():
+            return
+        self._btn_login.configure(state=tk.NORMAL, text="Google 계정으로 로그인")
+        self._btn_test.configure(state=tk.NORMAL)
+
+        if not ok:
+            self._test_status_lbl.configure(text=f"로그인 실패: {error_msg}", fg=DANGER)
+            self._update_auth_badge()
+            return
+
+        cfg = self._get_config()
+        cfg.oauth_client_secret_path = secret_path_str
+        cfg.oauth_account_email = email
+        if detected_proj and not self._project_id_var.get().strip():
+            self._project_id_var.set(detected_proj)
+        cfg.oauth_quota_project_id = self._project_id_var.get().strip() or detected_proj
+        save_config(cfg)
+        self._on_save(cfg)
+
+        self._update_auth_badge()
+        self._test_status_lbl.configure(text=f"Google 로그인 완료! ({email or '계정 연결됨'})", fg=SUCCESS)
+
+    def _handle_logout(self) -> None:
+        self._oauth.logout()
+        cfg = self._get_config()
+        cfg.oauth_account_email = ""
+        save_config(cfg)
+        self._on_save(cfg)
+        self._update_auth_badge()
+        self._test_status_lbl.configure(text="로그아웃되었습니다. token.json을 삭제했습니다.", fg=FG_MUTED)
+
+    def _test_oauth_connection(self) -> None:
+        proj_id = self._project_id_var.get().strip()
+        if not proj_id:
+            raw_path = self._secret_path_var.get().strip()
+            secret_path = Path(raw_path) if raw_path else self._get_config().effective_client_secret_path()
+            if secret_path is not None:
+                proj_id = extract_project_id_from_secret(secret_path)
+        self._btn_test.configure(state=tk.DISABLED, text="테스트 중...")
+        self._test_status_lbl.configure(text="Google Gemini 서버(OAuth)에 연결 확인 중...", fg=FG_MUTED)
+
+        def _worker() -> None:
+            ok, msg = GeminiTranscriber.test_connection(self._oauth, proj_id)
+            color = SUCCESS if ok else DANGER
+            self.root.after(0, lambda: self._finish_test_oauth(msg, color))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_test_oauth(self, msg: str, color: str) -> None:
         if self._win is None or not self._win.winfo_exists():
             return
         self._btn_test.configure(state=tk.NORMAL, text="연결 테스트")
@@ -443,7 +637,9 @@ class SettingsWindow:
         lang_code = next((code for code, lbl in LANGUAGE_OPTIONS if lbl == lang_label), "auto")
 
         new_cfg = AppConfig(
-            api_key=self._api_key_var.get().strip(),
+            oauth_client_secret_path=self._secret_path_var.get().strip(),
+            oauth_quota_project_id=self._project_id_var.get().strip(),
+            oauth_account_email=cfg.oauth_account_email,
             trigger_mode=self._trigger_var.get(),
             hotkey=self._hotkey_var.get().strip().lower() or "ctrl+alt+space",
             transcription_mode=self._mode_var.get(),

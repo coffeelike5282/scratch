@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from src.oauth import DEFAULT_CLIENT_SECRET_PATH, extract_project_id_from_secret
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,9 @@ def parse_vocabulary_text(text: str) -> list[str]:
 
 @dataclass
 class AppConfig:
-    api_key: str = ""
+    oauth_client_secret_path: str = ""
+    oauth_quota_project_id: str = ""
+    oauth_account_email: str = ""
     trigger_mode: str = "toggle"  # "toggle" | "push_to_talk"
     hotkey: str = "ctrl+alt+space"
     transcription_mode: str = "smart"  # "smart" | "verbatim"
@@ -91,14 +94,32 @@ class AppConfig:
     auto_start: bool = False
     total_audio_seconds: float = 0.0
 
-    def effective_api_key(self) -> str:
-        """설정 키가 비어 있으면 환경변수(GEMINI_API_KEY / GOOGLE_API_KEY)를 사용한다."""
-        key = (self.api_key or "").strip()
-        if key:
-            return key
-        return (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    def effective_client_secret_path(self) -> Path | None:
+        """설정된 경로가 있으면 반환, 없으면 프로젝트 기본 client_secret.json을 탐색한다."""
+        raw = (self.oauth_client_secret_path or "").strip()
+        if raw:
+            p = Path(raw)
+            if p.exists() and p.is_file():
+                return p
+            return None
+        if DEFAULT_CLIENT_SECRET_PATH.exists() and DEFAULT_CLIENT_SECRET_PATH.is_file():
+            return DEFAULT_CLIENT_SECRET_PATH
+        return None
+
+    def effective_quota_project_id(self) -> str:
+        """설정된 GCP 프로젝트 ID 또는 client_secret.json의 project_id를 반환한다."""
+        explicit = (self.oauth_quota_project_id or "").strip()
+        if explicit:
+            return explicit
+        secret_path = self.effective_client_secret_path()
+        if secret_path is not None:
+            return extract_project_id_from_secret(secret_path)
+        return ""
 
     def normalize(self) -> "AppConfig":
+        self.oauth_client_secret_path = (self.oauth_client_secret_path or "").strip()
+        self.oauth_quota_project_id = (self.oauth_quota_project_id or "").strip()
+        self.oauth_account_email = (self.oauth_account_email or "").strip()
         if self.trigger_mode not in ("toggle", "push_to_talk"):
             self.trigger_mode = "toggle"
         if self.transcription_mode not in ("smart", "verbatim"):
@@ -119,6 +140,7 @@ def load_config(path: Path | None = None) -> AppConfig:
     try:
         raw: dict[str, Any] = json.loads(target.read_text(encoding="utf-8"))
         valid_fields = AppConfig.__dataclass_fields__.keys()
+        # 구버전 config.json에 api_key가 있더라도 안전하게 무시한다.
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
         return AppConfig(**filtered).normalize()
     except Exception as exc:

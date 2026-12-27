@@ -5,8 +5,10 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# 개인 설정·API 키·발화 기록·로그 (절대 커밋 금지)
+# 개인 설정·OAuth 자격증명·토큰·발화 기록·로그 (절대 커밋 금지)
 config.json
+client_secret*.json
+token.json
 history.json
 *.log
 *.wav

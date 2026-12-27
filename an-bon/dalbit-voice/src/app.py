@@ -1,4 +1,4 @@
-"""달빛 보이스 메인 앱 오케스트레이터 (상태 머신 + 스레드 안전 UI)."""
+"""달빛 보이스 메인 앱 오케스트레이터 (상태 머신 + 스레드 안전 UI + OAuth 2.0)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from src.audio import AudioRecorder
 from src.config import AppConfig, append_history, load_config, save_config
 from src.hotkey import GlobalHotkeyManager
 from src.hud import FloatingHUD
+from src.oauth import OAuthManager
 from src.paster import paste_text
 from src.settings_ui import SettingsWindow
 from src.transcriber import GeminiTranscriber, format_friendly_error
@@ -51,14 +52,16 @@ class DalbitVoiceApp:
         self.root.withdraw()
         self.root.title("DalbitVoiceHiddenRoot")
 
+        self.oauth = OAuthManager()
         self.hud = FloatingHUD(self.root)
         self.settings = SettingsWindow(
             root=self.root,
             get_config=lambda: self.config,
             on_save=self.apply_config,
+            oauth=self.oauth,
         )
         self.recorder = AudioRecorder()
-        self.transcriber = GeminiTranscriber(self.config.effective_api_key())
+        self.transcriber = GeminiTranscriber(self.oauth)
         self.hotkeys = GlobalHotkeyManager(
             hotkey=self.config.hotkey,
             trigger_mode=self.config.trigger_mode,
@@ -92,17 +95,17 @@ class DalbitVoiceApp:
 
     def apply_config(self, new_cfg: AppConfig) -> None:
         self.config = new_cfg.normalize()
-        self.transcriber.set_api_key(self.config.effective_api_key())
         self.hotkeys.update(self.config.hotkey, self.config.trigger_mode)
         self.tray.set_state(self._state)
         self.ui_call(lambda: self.hud.show_info(f"설정 적용됨 ({self.config.hotkey.upper()})"))
         logger.info(
-            "설정 적용 완료: hotkey=%s, trigger=%s, mode=%s, lang=%s, vocab=%d",
+            "설정 적용 완료: hotkey=%s, trigger=%s, mode=%s, lang=%s, vocab=%d, oauth=%s",
             self.config.hotkey,
             self.config.trigger_mode,
             self.config.transcription_mode,
             self.config.language_mode,
             len(self.config.custom_vocabulary),
+            "logged_in" if self.oauth.is_logged_in() else "logged_out",
         )
 
     def set_trigger_mode(self, mode: str) -> None:
@@ -136,8 +139,8 @@ class DalbitVoiceApp:
         with self._state_lock:
             if self._state != "idle":
                 return
-            if not self.config.effective_api_key():
-                self.ui_call(lambda: self.hud.show_error("API 키를 먼저 입력해 주세요"))
+            if not self.oauth.is_logged_in():
+                self.ui_call(lambda: self.hud.show_error("Google 계정 로그인이 필요합니다"))
                 self.ui_call(self.settings.show)
                 return
             try:
@@ -238,8 +241,8 @@ class DalbitVoiceApp:
         self.tray.start()
         self.ui_call(lambda: self.hud.show_info(f"달빛 보이스 준비 ({self.config.hotkey.upper()})", duration_ms=1800))
 
-        # 최초 실행 시 API 키가 없으면 설정 창을 자동 안내
-        if not self.config.effective_api_key():
+        # 최초 실행 시 미로그인이면 설정 창을 자동 안내
+        if not self.oauth.is_logged_in():
             self.root.after(400, self.settings.show)
 
         self.root.mainloop()
